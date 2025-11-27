@@ -133,6 +133,24 @@
       transition: background 0.2s;
     }
     .example-chip:hover { background: #e0e0e0; }
+    .faq-match {
+      background: #e8f5e9;
+      border: 1px solid #a5d6a7;
+      padding: 12px;
+      border-radius: 6px;
+      margin-top: 12px;
+    }
+    .faq-match .faq-question { font-weight: 500; color: #2e7d32; }
+    .faq-match .faq-answer { margin-top: 8px; color: #555; }
+    .similar-faq {
+      background: #fff8e1;
+      border: 1px solid #ffe082;
+      padding: 10px;
+      border-radius: 6px;
+      margin-top: 8px;
+    }
+    .similar-faq .faq-q { font-size: 13px; color: #f57c00; }
+    .similar-faq .faq-a { font-size: 12px; color: #666; margin-top: 4px; }
   </style>
 </head>
 <body>
@@ -144,10 +162,13 @@
     <div class="controls">
       <button id="classify-btn" onclick="classify()">Classify</button>
       <label>
-        <input type="checkbox" id="retrieval"> Use retrieval (scalable)
+        <input type="checkbox" id="faqs"> Use FAQs
       </label>
       <label>
-        <input type="checkbox" id="ensemble"> Use ensemble (multi-model)
+        <input type="checkbox" id="retrieval"> Use retrieval
+      </label>
+      <label>
+        <input type="checkbox" id="ensemble"> Use ensemble
       </label>
     </div>
     <div class="examples">
@@ -158,6 +179,8 @@
       <span class="example-chip" onclick="setExample(this)">I lost my debit card</span>
       <span class="example-chip" onclick="setExample(this)">Talk to a human</span>
       <span class="example-chip" onclick="setExample(this)">What's the weather?</span>
+      <span class="example-chip" onclick="setExample(this)">How do I check my account balance?</span>
+      <span class="example-chip" onclick="setExample(this)">What are the transfer limits?</span>
     </div>
   </div>
 
@@ -190,6 +213,7 @@
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             message,
+            use_faqs: document.getElementById('faqs').checked,
             use_retrieval: document.getElementById('retrieval').checked,
             use_ensemble: document.getElementById('ensemble').checked,
             extract_slots: true
@@ -253,6 +277,30 @@
           <div class="alternatives">
             ${data.retrieval_candidates.map(c => `<span>${c.intent} (${(c.similarity * 100).toFixed(0)}%)</span>`).join('')}
           </div>
+        `;
+      }
+
+      // FAQ direct match (bypassed LLM)
+      if (data.faq_match) {
+        html += `
+          <div class="section-title">Direct FAQ Match (no LLM needed)</div>
+          <div class="faq-match">
+            <div class="faq-question">Q: ${data.faq_match.question}</div>
+            <div class="faq-answer">A: ${data.faq_match.answer}</div>
+          </div>
+        `;
+      }
+
+      // Similar FAQs
+      if (data.similar_faqs && data.similar_faqs.length > 0) {
+        html += `
+          <div class="section-title">Similar FAQs</div>
+          ${data.similar_faqs.map(f => `
+            <div class="similar-faq">
+              <div class="faq-q">Q: ${f.question} <span style="color:#999">(${(f.similarity * 100).toFixed(0)}% match)</span></div>
+              <div class="faq-a">A: ${f.answer}</div>
+            </div>
+          `).join('')}
         `;
       }
 

@@ -1,12 +1,13 @@
 """
-Embedding-based intent retrieval for scalable classification.
+Embedding-based intent and FAQ retrieval for scalable classification.
 
-Uses OpenRouter's embedding API to create vector representations of intents,
+Uses OpenRouter's embedding API to create vector representations of intents and FAQs,
 then retrieves top-k candidates before LLM classification.
 """
 import asyncio
 import numpy as np
 import httpx
+from dataclasses import dataclass
 from typing import Optional
 
 from .config import (
@@ -14,6 +15,7 @@ from .config import (
     OPENROUTER_BASE_URL,
     BANK_INTENTS,
 )
+from .faqs import BANK_FAQS, get_faq_by_id, get_faqs_by_intent
 
 # Embedding model - using OpenAI's ada-002 via OpenRouter
 EMBEDDING_MODEL = "openai/text-embedding-3-small"
@@ -95,6 +97,123 @@ class IntentIndex:
     def get_intent_info(self, intent_key: str) -> Optional[dict]:
         """Get full intent data for a key."""
         return BANK_INTENTS.get(intent_key)
+
+
+@dataclass
+class FAQMatch:
+    """Result of FAQ matching."""
+    faq_id: str
+    question: str
+    answer: str
+    intent: str
+    similarity: float
+
+
+class FAQIndex:
+    """
+    Vector index for FAQ retrieval.
+
+    Stores embeddings of FAQ questions for direct matching and augmented classification.
+    """
+
+    def __init__(self):
+        self.faq_ids: list[str] = []
+        self.faq_questions: list[str] = []
+        self.embeddings: Optional[np.ndarray] = None
+        self.is_initialized = False
+
+    async def initialize(self):
+        """Build the index by embedding all FAQ questions."""
+        if self.is_initialized:
+            return
+
+        print("Building FAQ embedding index...")
+
+        # Prepare FAQ questions to embed
+        for faq in BANK_FAQS:
+            self.faq_ids.append(faq["id"])
+            self.faq_questions.append(faq["question"])
+
+        # Get embeddings for all FAQs
+        embeddings_list = await get_embeddings_batch(self.faq_questions)
+
+        if embeddings_list:
+            self.embeddings = np.array(embeddings_list)
+            self.is_initialized = True
+            print(f"FAQ index built with {len(self.faq_ids)} FAQs")
+        else:
+            print("Warning: Failed to build FAQ embeddings")
+
+    async def find_similar(
+        self,
+        query: str,
+        top_k: int = 3,
+        threshold: float = 0.0,
+    ) -> list[FAQMatch]:
+        """
+        Find FAQs similar to a query.
+
+        Args:
+            query: User message to match
+            top_k: Number of results to return
+            threshold: Minimum similarity threshold
+
+        Returns:
+            List of FAQMatch objects sorted by similarity
+        """
+        if not self.is_initialized or self.embeddings is None:
+            return []
+
+        # Get query embedding
+        query_embeddings = await get_embeddings_batch([query])
+        if not query_embeddings:
+            return []
+
+        query_vec = np.array(query_embeddings[0])
+
+        # Compute cosine similarities
+        similarities = cosine_similarity(query_vec, self.embeddings)
+
+        # Get top-k indices above threshold
+        top_indices = np.argsort(similarities)[::-1][:top_k]
+
+        results = []
+        for i in top_indices:
+            sim = float(similarities[i])
+            if sim < threshold:
+                continue
+
+            faq = get_faq_by_id(self.faq_ids[i])
+            if faq:
+                results.append(FAQMatch(
+                    faq_id=faq["id"],
+                    question=faq["question"],
+                    answer=faq["answer"],
+                    intent=faq["intent"],
+                    similarity=sim,
+                ))
+
+        return results
+
+    async def find_best_match(
+        self,
+        query: str,
+        threshold: float = 0.85,
+    ) -> Optional[FAQMatch]:
+        """
+        Find the best FAQ match if similarity exceeds threshold.
+
+        Used for direct FAQ answering without LLM classification.
+
+        Args:
+            query: User message
+            threshold: Minimum similarity for a direct match
+
+        Returns:
+            FAQMatch if found above threshold, None otherwise
+        """
+        matches = await self.find_similar(query, top_k=1, threshold=threshold)
+        return matches[0] if matches else None
 
 
 def cosine_similarity(vec: np.ndarray, matrix: np.ndarray) -> np.ndarray:
@@ -196,3 +315,70 @@ async def retrieve_candidate_intents(
             })
 
     return results
+
+
+# Global FAQ index instance
+_faq_index: Optional[FAQIndex] = None
+
+
+async def get_faq_index() -> FAQIndex:
+    """Get or create the global FAQ index."""
+    global _faq_index
+    if _faq_index is None:
+        _faq_index = FAQIndex()
+        await _faq_index.initialize()
+    return _faq_index
+
+
+async def find_matching_faq(
+    message: str,
+    threshold: float = 0.85,
+) -> Optional[FAQMatch]:
+    """
+    Find a direct FAQ match for a message.
+
+    Args:
+        message: User message
+        threshold: Minimum similarity for direct match (default 0.85)
+
+    Returns:
+        FAQMatch if found, None otherwise
+    """
+    index = await get_faq_index()
+    return await index.find_best_match(message, threshold=threshold)
+
+
+async def find_similar_faqs(
+    message: str,
+    top_k: int = 3,
+) -> list[FAQMatch]:
+    """
+    Find similar FAQs for a message.
+
+    Args:
+        message: User message
+        top_k: Number of FAQs to return
+
+    Returns:
+        List of FAQMatch objects
+    """
+    index = await get_faq_index()
+    return await index.find_similar(message, top_k=top_k)
+
+
+async def get_faqs_for_intents(intent_keys: list[str]) -> list[dict]:
+    """
+    Get FAQs associated with specific intents.
+
+    Useful for augmenting classification with relevant FAQ context.
+
+    Args:
+        intent_keys: List of intent keys
+
+    Returns:
+        List of FAQ dicts
+    """
+    faqs = []
+    for intent in intent_keys:
+        faqs.extend(get_faqs_by_intent(intent))
+    return faqs

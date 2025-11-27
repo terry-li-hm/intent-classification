@@ -19,7 +19,12 @@ from .config import (
     SLOT_EXTRACTION_PROMPT,
 )
 from .llm_client import query_model, query_models_parallel, parse_json_response
-from .embeddings import retrieve_candidate_intents
+from .embeddings import (
+    retrieve_candidate_intents,
+    find_matching_faq,
+    find_similar_faqs,
+    FAQMatch,
+)
 
 
 @dataclass
@@ -34,6 +39,8 @@ class IntentResult:
     ensemble_votes: Optional[dict] = None  # Model votes if ensemble used
     priority: Optional[str] = None  # "high", "escalate", etc.
     retrieval_candidates: Optional[list] = None  # Top candidates from embedding search
+    faq_match: Optional[dict] = None  # Direct FAQ match if found
+    similar_faqs: Optional[list] = None  # Similar FAQs for context
 
     def to_dict(self) -> dict:
         return {
@@ -45,6 +52,8 @@ class IntentResult:
             "ensemble_votes": self.ensemble_votes,
             "priority": self.priority,
             "retrieval_candidates": self.retrieval_candidates,
+            "faq_match": self.faq_match,
+            "similar_faqs": self.similar_faqs,
         }
 
 
@@ -258,6 +267,68 @@ async def classify_with_retrieval(
     )
 
 
+async def check_faq_match(
+    message: str,
+    threshold: float = 0.85,
+) -> Optional[IntentResult]:
+    """
+    Check for direct FAQ match - bypasses LLM classification if found.
+
+    Args:
+        message: User's input message
+        threshold: Minimum similarity for direct match
+
+    Returns:
+        IntentResult if FAQ match found, None otherwise
+    """
+    faq_match = await find_matching_faq(message, threshold=threshold)
+
+    if not faq_match:
+        return None
+
+    # Direct FAQ match - high confidence, no LLM needed
+    priority = None
+    if faq_match.intent in BANK_INTENTS:
+        priority = BANK_INTENTS[faq_match.intent].get("priority")
+
+    return IntentResult(
+        intent=faq_match.intent,
+        confidence=faq_match.similarity,
+        reasoning=f"Direct FAQ match: '{faq_match.question}'",
+        priority=priority,
+        faq_match={
+            "faq_id": faq_match.faq_id,
+            "question": faq_match.question,
+            "answer": faq_match.answer,
+            "similarity": round(faq_match.similarity, 3),
+        },
+    )
+
+
+async def get_faq_context(message: str, top_k: int = 3) -> list[dict]:
+    """
+    Get similar FAQs to augment classification.
+
+    Args:
+        message: User's input message
+        top_k: Number of FAQs to retrieve
+
+    Returns:
+        List of FAQ dicts with question, answer, intent, similarity
+    """
+    faqs = await find_similar_faqs(message, top_k=top_k)
+    return [
+        {
+            "faq_id": f.faq_id,
+            "question": f.question,
+            "answer": f.answer,
+            "intent": f.intent,
+            "similarity": round(f.similarity, 3),
+        }
+        for f in faqs
+    ]
+
+
 async def extract_slots(message: str, intent: str) -> dict:
     """
     Extract slot values from the message for a given intent.
@@ -298,7 +369,9 @@ async def classify(
     message: str,
     use_ensemble: Optional[bool] = None,
     use_retrieval: Optional[bool] = None,
+    use_faqs: Optional[bool] = None,
     extract_slots_flag: Optional[bool] = None,
+    faq_threshold: float = 0.85,
 ) -> IntentResult:
     """
     Main classification entry point.
@@ -307,10 +380,12 @@ async def classify(
         message: User's input message
         use_ensemble: Override config to use ensemble classification
         use_retrieval: Use embedding-based retrieval for scalability
+        use_faqs: Enable FAQ matching (direct match + similar FAQs)
         extract_slots_flag: Override config to extract slots
+        faq_threshold: Minimum similarity for direct FAQ match
 
     Returns:
-        IntentResult with classification and optional slots
+        IntentResult with classification and optional slots/FAQs
     """
     use_ensemble = (
         use_ensemble
@@ -318,13 +393,21 @@ async def classify(
         else CLASSIFICATION_CONFIG["use_ensemble"]
     )
     use_retrieval = use_retrieval if use_retrieval is not None else False
+    use_faqs = use_faqs if use_faqs is not None else False
     extract_slots_flag = (
         extract_slots_flag
         if extract_slots_flag is not None
         else CLASSIFICATION_CONFIG["extract_slots"]
     )
 
-    # Classify using retrieval (scalable), ensemble, or single model
+    # Step 1: Check for direct FAQ match (if enabled)
+    if use_faqs:
+        faq_result = await check_faq_match(message, threshold=faq_threshold)
+        if faq_result:
+            # Direct FAQ match found - return immediately (no LLM call needed)
+            return faq_result
+
+    # Step 2: Classify using retrieval (scalable), ensemble, or single model
     if use_retrieval:
         result = await classify_with_retrieval(message)
     elif use_ensemble:
@@ -340,7 +423,11 @@ async def classify(
             reasoning="Classification failed - defaulting to out_of_scope",
         )
 
-    # Extract slots if enabled and confidence is above threshold
+    # Step 3: Add similar FAQs for context (if enabled)
+    if use_faqs:
+        result.similar_faqs = await get_faq_context(message, top_k=3)
+
+    # Step 4: Extract slots if enabled and confidence is above threshold
     if (
         extract_slots_flag
         and result.confidence >= CLASSIFICATION_CONFIG["confidence_threshold"]

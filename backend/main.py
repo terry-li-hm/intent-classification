@@ -10,15 +10,17 @@ from pydantic import BaseModel, Field
 
 from .config import BANK_INTENTS, CLASSIFICATION_CONFIG
 from .classifier import classify, classify_batch, IntentResult
-from .embeddings import get_intent_index
+from .embeddings import get_intent_index, get_faq_index
+from .faqs import BANK_FAQS
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan handler."""
     print("Bank Intent Classification Service starting...")
-    # Pre-build the embedding index at startup
+    # Pre-build the embedding indexes at startup
     await get_intent_index()
+    await get_faq_index()
     yield
     print("Bank Intent Classification Service shutting down...")
 
@@ -51,6 +53,9 @@ class ClassifyRequest(BaseModel):
     use_retrieval: bool = Field(
         default=False, description="Use embedding retrieval for scalability (recommended for 50+ intents)"
     )
+    use_faqs: bool = Field(
+        default=False, description="Enable FAQ matching (direct match + similar FAQs)"
+    )
     extract_slots: bool = Field(
         default=True, description="Extract slot values from message"
     )
@@ -67,6 +72,8 @@ class ClassifyResponse(BaseModel):
     ensemble_votes: dict | None = None
     priority: str | None = None
     retrieval_candidates: list | None = None
+    faq_match: dict | None = None
+    similar_faqs: list | None = None
 
 
 class BatchClassifyRequest(BaseModel):
@@ -125,6 +132,7 @@ async def classify_message(request: ClassifyRequest):
             message=request.message,
             use_ensemble=request.use_ensemble,
             use_retrieval=request.use_retrieval,
+            use_faqs=request.use_faqs,
             extract_slots_flag=request.extract_slots,
         )
         return ClassifyResponse(**result.to_dict())
@@ -153,6 +161,20 @@ async def classify_messages_batch(request: BatchClassifyRequest):
         )
 
 
+@app.get("/api/faqs")
+async def list_faqs():
+    """List all FAQs with their associated intents."""
+    return [
+        {
+            "id": faq["id"],
+            "question": faq["question"],
+            "answer": faq["answer"],
+            "intent": faq["intent"],
+        }
+        for faq in BANK_FAQS
+    ]
+
+
 @app.get("/api/config")
 async def get_config():
     """Get current classification configuration."""
@@ -162,6 +184,7 @@ async def get_config():
         "extract_slots_default": CLASSIFICATION_CONFIG["extract_slots"],
         "top_k": CLASSIFICATION_CONFIG["top_k"],
         "num_intents": len(BANK_INTENTS),
+        "num_faqs": len(BANK_FAQS),
     }
 
 
