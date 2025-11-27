@@ -106,4 +106,4 @@ class TestIntentResult:
         d = result.to_dict()
         assert d["alternatives"] == []
         assert d["slots"] == {}
-        assert d["ensemble_votes"] is None
+        assert d["priority"] is None

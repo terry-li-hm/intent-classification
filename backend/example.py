@@ -36,27 +36,6 @@ async def demo_single_classification():
             print(f"  Alternatives: {[a['intent'] for a in result.alternatives[:2]]}")
 
 
-async def demo_ensemble_classification():
-    """Demonstrate ensemble classification with multiple models."""
-    print("\n" + "=" * 60)
-    print("ENSEMBLE CLASSIFICATION DEMO")
-    print("=" * 60)
-
-    # Test with ambiguous message
-    message = "I need help with my card"
-    print(f"\nMessage: \"{message}\"")
-
-    result = await classify(message, use_ensemble=True)
-    print(f"  Intent: {result.intent}")
-    print(f"  Confidence: {result.confidence:.2f}")
-
-    if result.ensemble_votes:
-        print("  Model votes:")
-        for intent, votes in result.ensemble_votes.items():
-            models = [v["model"].split("/")[-1] for v in votes]
-            print(f"    {intent}: {models}")
-
-
 async def demo_batch_classification():
     """Demonstrate batch classification."""
     print("\n" + "=" * 60)
@@ -82,8 +61,7 @@ async def main():
     print("\n🏦 Bank Intent Classification Engine Demo\n")
 
     await demo_single_classification()
-    # Uncomment below for ensemble demo (requires API key and multiple model calls)
-    # await demo_ensemble_classification()
+    # Uncomment below for batch demo (requires API key)
     # await demo_batch_classification()
 
     print("\n" + "=" * 60)

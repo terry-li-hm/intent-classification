@@ -12,15 +12,7 @@ load_dotenv()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY")
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
 
-# Classification models - using multiple for ensemble confidence
-# Similar to llm-council's council members pattern
-CLASSIFIER_MODELS = [
-    "anthropic/claude-sonnet-4",
-    "openai/gpt-4o-mini",
-    "google/gemini-2.0-flash-001",
-]
-
-# Primary model for single-model classification (faster, cheaper)
+# Primary model for classification
 PRIMARY_MODEL = "anthropic/claude-sonnet-4"
 
 # Bank-specific intents with descriptions and examples
@@ -144,8 +136,6 @@ BANK_INTENTS = {
 CLASSIFICATION_CONFIG = {
     # Minimum confidence threshold for accepting a classification
     "confidence_threshold": 0.7,
-    # Use ensemble (multiple models) for higher confidence
-    "use_ensemble": False,  # Set True for production
     # Number of top intents to return
     "top_k": 3,
     # Enable slot extraction

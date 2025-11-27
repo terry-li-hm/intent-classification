@@ -47,9 +47,6 @@ class ClassifyRequest(BaseModel):
     """Request to classify a customer message."""
 
     message: str = Field(..., min_length=1, description="Customer message to classify")
-    use_ensemble: bool = Field(
-        default=False, description="Use multiple models for higher confidence"
-    )
     use_retrieval: bool = Field(
         default=False, description="Use embedding retrieval for scalability (recommended for 50+ intents)"
     )
@@ -69,7 +66,6 @@ class ClassifyResponse(BaseModel):
     reasoning: str
     alternatives: list[dict] = []
     slots: dict = {}
-    ensemble_votes: dict | None = None
     priority: str | None = None
     retrieval_candidates: list | None = None
     faq_match: dict | None = None
@@ -80,7 +76,6 @@ class BatchClassifyRequest(BaseModel):
     """Request to classify multiple messages."""
 
     messages: list[str] = Field(..., min_items=1, max_items=100)
-    use_ensemble: bool = False
 
 
 class IntentInfo(BaseModel):
@@ -130,7 +125,6 @@ async def classify_message(request: ClassifyRequest):
     try:
         result: IntentResult = await classify(
             message=request.message,
-            use_ensemble=request.use_ensemble,
             use_retrieval=request.use_retrieval,
             use_faqs=request.use_faqs,
             extract_slots_flag=request.extract_slots,
@@ -149,10 +143,7 @@ async def classify_messages_batch(request: BatchClassifyRequest):
     Useful for processing conversation history or testing.
     """
     try:
-        results = await classify_batch(
-            messages=request.messages,
-            use_ensemble=request.use_ensemble,
-        )
+        results = await classify_batch(messages=request.messages)
         return [ClassifyResponse(**r.to_dict()) for r in results]
 
     except Exception as e:
@@ -180,7 +171,6 @@ async def get_config():
     """Get current classification configuration."""
     return {
         "confidence_threshold": CLASSIFICATION_CONFIG["confidence_threshold"],
-        "use_ensemble_default": CLASSIFICATION_CONFIG["use_ensemble"],
         "extract_slots_default": CLASSIFICATION_CONFIG["extract_slots"],
         "top_k": CLASSIFICATION_CONFIG["top_k"],
         "num_intents": len(BANK_INTENTS),

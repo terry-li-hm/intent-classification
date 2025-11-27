@@ -12,13 +12,12 @@ from typing import Optional
 
 from .config import (
     BANK_INTENTS,
-    CLASSIFIER_MODELS,
     PRIMARY_MODEL,
     CLASSIFICATION_CONFIG,
     CLASSIFICATION_PROMPT,
     SLOT_EXTRACTION_PROMPT,
 )
-from .llm_client import query_model, query_models_parallel, parse_json_response
+from .llm_client import query_model, parse_json_response
 from .embeddings import (
     retrieve_candidate_intents,
     find_matching_faq,
@@ -36,7 +35,6 @@ class IntentResult:
     reasoning: str
     alternatives: list[dict] = field(default_factory=list)
     slots: dict = field(default_factory=dict)
-    ensemble_votes: Optional[dict] = None  # Model votes if ensemble used
     priority: Optional[str] = None  # "high", "escalate", etc.
     retrieval_candidates: Optional[list] = None  # Top candidates from embedding search
     faq_match: Optional[dict] = None  # Direct FAQ match if found
@@ -49,7 +47,6 @@ class IntentResult:
             "reasoning": self.reasoning,
             "alternatives": self.alternatives,
             "slots": self.slots,
-            "ensemble_votes": self.ensemble_votes,
             "priority": self.priority,
             "retrieval_candidates": self.retrieval_candidates,
             "faq_match": self.faq_match,
@@ -106,92 +103,6 @@ async def classify_single(message: str) -> Optional[IntentResult]:
         confidence=float(parsed.get("confidence", 0.5)),
         reasoning=parsed.get("reasoning", ""),
         alternatives=parsed.get("alternatives", []),
-        priority=priority,
-    )
-
-
-async def classify_ensemble(message: str) -> Optional[IntentResult]:
-    """
-    Classify message using multiple models and aggregate votes.
-
-    Similar to llm-council's multi-model evaluation pattern.
-    Each model votes, and we aggregate for higher confidence.
-
-    Args:
-        message: User's input message
-
-    Returns:
-        IntentResult with ensemble_votes showing model agreement
-    """
-    prompt = CLASSIFICATION_PROMPT.format(
-        intents_description=build_intents_description(),
-        message=message,
-    )
-
-    # Query all classifier models in parallel
-    responses = await query_models_parallel(
-        CLASSIFIER_MODELS,
-        [{"role": "user", "content": prompt}],
-    )
-
-    # Collect votes from each model
-    votes: dict[str, list[tuple[str, float]]] = {}  # intent -> [(model, confidence)]
-
-    for model, response in responses.items():
-        if not response:
-            continue
-
-        parsed = parse_json_response(response["content"])
-        if not parsed:
-            continue
-
-        intent = parsed.get("intent", "out_of_scope")
-        confidence = float(parsed.get("confidence", 0.5))
-
-        if intent not in votes:
-            votes[intent] = []
-        votes[intent].append((model, confidence))
-
-    if not votes:
-        return None
-
-    # Calculate aggregate scores (similar to llm-council's ranking aggregation)
-    intent_scores = {}
-    for intent, model_votes in votes.items():
-        # Average confidence weighted by number of votes
-        avg_confidence = sum(conf for _, conf in model_votes) / len(model_votes)
-        vote_weight = len(model_votes) / len(CLASSIFIER_MODELS)
-        intent_scores[intent] = avg_confidence * vote_weight
-
-    # Get winning intent
-    winning_intent = max(intent_scores, key=intent_scores.get)
-    winning_confidence = intent_scores[winning_intent]
-
-    # Build alternatives
-    alternatives = [
-        {"intent": intent, "confidence": score}
-        for intent, score in sorted(
-            intent_scores.items(), key=lambda x: x[1], reverse=True
-        )
-        if intent != winning_intent
-    ][: CLASSIFICATION_CONFIG["top_k"] - 1]
-
-    # Build ensemble votes summary
-    ensemble_votes = {
-        intent: [{"model": m, "confidence": c} for m, c in model_votes]
-        for intent, model_votes in votes.items()
-    }
-
-    priority = None
-    if winning_intent in BANK_INTENTS:
-        priority = BANK_INTENTS[winning_intent].get("priority")
-
-    return IntentResult(
-        intent=winning_intent,
-        confidence=winning_confidence,
-        reasoning=f"Ensemble of {len(CLASSIFIER_MODELS)} models agreed on this intent",
-        alternatives=alternatives,
-        ensemble_votes=ensemble_votes,
         priority=priority,
     )
 
@@ -367,7 +278,6 @@ async def extract_slots(message: str, intent: str) -> dict:
 
 async def classify(
     message: str,
-    use_ensemble: Optional[bool] = None,
     use_retrieval: Optional[bool] = None,
     use_faqs: Optional[bool] = None,
     extract_slots_flag: Optional[bool] = None,
@@ -378,7 +288,6 @@ async def classify(
 
     Args:
         message: User's input message
-        use_ensemble: Override config to use ensemble classification
         use_retrieval: Use embedding-based retrieval for scalability
         use_faqs: Enable FAQ matching (direct match + similar FAQs)
         extract_slots_flag: Override config to extract slots
@@ -387,11 +296,6 @@ async def classify(
     Returns:
         IntentResult with classification and optional slots/FAQs
     """
-    use_ensemble = (
-        use_ensemble
-        if use_ensemble is not None
-        else CLASSIFICATION_CONFIG["use_ensemble"]
-    )
     use_retrieval = use_retrieval if use_retrieval is not None else False
     use_faqs = use_faqs if use_faqs is not None else False
     extract_slots_flag = (
@@ -407,11 +311,9 @@ async def classify(
             # Direct FAQ match found - return immediately (no LLM call needed)
             return faq_result
 
-    # Step 2: Classify using retrieval (scalable), ensemble, or single model
+    # Step 2: Classify using retrieval (scalable) or single model
     if use_retrieval:
         result = await classify_with_retrieval(message)
-    elif use_ensemble:
-        result = await classify_ensemble(message)
     else:
         result = await classify_single(message)
 
@@ -437,21 +339,17 @@ async def classify(
     return result
 
 
-async def classify_batch(
-    messages: list[str],
-    use_ensemble: Optional[bool] = None,
-) -> list[IntentResult]:
+async def classify_batch(messages: list[str]) -> list[IntentResult]:
     """
     Classify multiple messages in parallel.
 
     Args:
         messages: List of user messages
-        use_ensemble: Override config to use ensemble
 
     Returns:
         List of IntentResults in same order as input
     """
     import asyncio
 
-    tasks = [classify(msg, use_ensemble=use_ensemble) for msg in messages]
+    tasks = [classify(msg) for msg in messages]
     return await asyncio.gather(*tasks)

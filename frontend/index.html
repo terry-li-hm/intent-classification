@@ -167,9 +167,6 @@
       <label>
         <input type="checkbox" id="retrieval"> Use retrieval
       </label>
-      <label>
-        <input type="checkbox" id="ensemble"> Use ensemble
-      </label>
     </div>
     <div class="examples">
       <div class="examples-title">Try these examples:</div>
@@ -215,7 +212,6 @@
             message,
             use_faqs: document.getElementById('faqs').checked,
             use_retrieval: document.getElementById('retrieval').checked,
-            use_ensemble: document.getElementById('ensemble').checked,
             extract_slots: true
           })
         });
@@ -261,13 +257,6 @@
           <div class="alternatives">
             ${data.alternatives.map(a => `<span>${a.intent} (${(a.confidence * 100).toFixed(0)}%)</span>`).join('')}
           </div>
-        `;
-      }
-
-      if (data.ensemble_votes) {
-        html += `
-          <div class="section-title">Model Votes</div>
-          <div class="slots">${JSON.stringify(data.ensemble_votes, null, 2)}</div>
         `;
       }
 
