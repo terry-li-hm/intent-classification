@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bank Intent Classifier</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      max-width: 800px;
+      margin: 0 auto;
+      padding: 20px;
+      background: #f5f5f5;
+    }
+    h1 { color: #1a5f7a; margin-bottom: 8px; }
+    .subtitle { color: #666; margin-bottom: 24px; }
+    .input-section {
+      background: white;
+      padding: 20px;
+      border-radius: 8px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+      margin-bottom: 20px;
+    }
+    textarea {
+      width: 100%;
+      padding: 12px;
+      border: 1px solid #ddd;
+      border-radius: 6px;
+      font-size: 16px;
+      resize: vertical;
+      min-height: 80px;
+    }
+    textarea:focus { outline: none; border-color: #1a5f7a; }
+    .controls {
+      display: flex;
+      gap: 12px;
+      margin-top: 12px;
+      align-items: center;
+    }
+    button {
+      background: #1a5f7a;
+      color: white;
+      border: none;
+      padding: 10px 24px;
+      border-radius: 6px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    button:hover { background: #144a5e; }
+    button:disabled { background: #ccc; cursor: not-allowed; }
+    label {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 14px;
+      color: #666;
+    }
+    .result-section {
+      background: white;
+      padding: 20px;
+      border-radius: 8px;
+      box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+      display: none;
+    }
+    .result-section.visible { display: block; }
+    .intent-badge {
+      display: inline-block;
+      background: #1a5f7a;
+      color: white;
+      padding: 6px 16px;
+      border-radius: 20px;
+      font-size: 18px;
+      font-weight: 500;
+    }
+    .intent-badge.high-priority { background: #c0392b; }
+    .intent-badge.escalate { background: #e67e22; }
+    .confidence-bar {
+      height: 8px;
+      background: #eee;
+      border-radius: 4px;
+      margin: 16px 0;
+      overflow: hidden;
+    }
+    .confidence-fill {
+      height: 100%;
+      background: #27ae60;
+      transition: width 0.3s;
+    }
+    .confidence-fill.medium { background: #f39c12; }
+    .confidence-fill.low { background: #e74c3c; }
+    .section-title {
+      font-size: 12px;
+      text-transform: uppercase;
+      color: #999;
+      margin: 16px 0 8px;
+    }
+    .reasoning { color: #555; line-height: 1.5; }
+    .slots, .alternatives {
+      background: #f9f9f9;
+      padding: 12px;
+      border-radius: 6px;
+      font-family: monospace;
+      font-size: 13px;
+    }
+    .alternatives span {
+      display: inline-block;
+      background: #eee;
+      padding: 4px 10px;
+      border-radius: 12px;
+      margin: 2px 4px 2px 0;
+    }
+    .error {
+      background: #fee;
+      color: #c0392b;
+      padding: 12px;
+      border-radius: 6px;
+    }
+    .examples {
+      margin-top: 20px;
+      padding-top: 16px;
+      border-top: 1px solid #eee;
+    }
+    .examples-title { font-size: 13px; color: #999; margin-bottom: 8px; }
+    .example-chip {
+      display: inline-block;
+      background: #f0f0f0;
+      padding: 6px 12px;
+      border-radius: 16px;
+      margin: 4px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    .example-chip:hover { background: #e0e0e0; }
+  </style>
+</head>
+<body>
+  <h1>🏦 Bank Intent Classifier</h1>
+  <p class="subtitle">Test intent classification for customer messages</p>
+
+  <div class="input-section">
+    <textarea id="message" placeholder="Type a customer message, e.g. 'I want to check my balance'"></textarea>
+    <div class="controls">
+      <button id="classify-btn" onclick="classify()">Classify</button>
+      <label>
+        <input type="checkbox" id="retrieval"> Use retrieval (scalable)
+      </label>
+      <label>
+        <input type="checkbox" id="ensemble"> Use ensemble (multi-model)
+      </label>
+    </div>
+    <div class="examples">
+      <div class="examples-title">Try these examples:</div>
+      <span class="example-chip" onclick="setExample(this)">What's my balance?</span>
+      <span class="example-chip" onclick="setExample(this)">Transfer $500 to savings</span>
+      <span class="example-chip" onclick="setExample(this)">I see a charge I didn't make</span>
+      <span class="example-chip" onclick="setExample(this)">I lost my debit card</span>
+      <span class="example-chip" onclick="setExample(this)">Talk to a human</span>
+      <span class="example-chip" onclick="setExample(this)">What's the weather?</span>
+    </div>
+  </div>
+
+  <div class="result-section" id="result">
+    <!-- Results populated by JS -->
+  </div>
+
+  <script>
+    const API_URL = 'http://localhost:8002';
+
+    function setExample(el) {
+      document.getElementById('message').value = el.textContent;
+    }
+
+    async function classify() {
+      const message = document.getElementById('message').value.trim();
+      if (!message) return;
+
+      const btn = document.getElementById('classify-btn');
+      const resultDiv = document.getElementById('result');
+
+      btn.disabled = true;
+      btn.textContent = 'Classifying...';
+      resultDiv.classList.add('visible');
+      resultDiv.innerHTML = '<p>Analyzing message...</p>';
+
+      try {
+        const response = await fetch(`${API_URL}/api/classify`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            message,
+            use_retrieval: document.getElementById('retrieval').checked,
+            use_ensemble: document.getElementById('ensemble').checked,
+            extract_slots: true
+          })
+        });
+
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        const data = await response.json();
+        renderResult(data);
+      } catch (err) {
+        resultDiv.innerHTML = `<div class="error">Error: ${err.message}. Is the backend running on port 8002?</div>`;
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Classify';
+      }
+    }
+
+    function renderResult(data) {
+      const confidenceClass = data.confidence >= 0.8 ? '' : data.confidence >= 0.5 ? 'medium' : 'low';
+      const priorityClass = data.priority === 'high' ? 'high-priority' : data.priority === 'escalate' ? 'escalate' : '';
+
+      let html = `
+        <span class="intent-badge ${priorityClass}">${data.intent.replace(/_/g, ' ')}</span>
+        ${data.priority ? `<span style="margin-left: 8px; color: ${data.priority === 'high' ? '#c0392b' : '#e67e22'}">⚠️ ${data.priority}</span>` : ''}
+
+        <div class="section-title">Confidence: ${(data.confidence * 100).toFixed(0)}%</div>
+        <div class="confidence-bar">
+          <div class="confidence-fill ${confidenceClass}" style="width: ${data.confidence * 100}%"></div>
+        </div>
+
+        <div class="section-title">Reasoning</div>
+        <p class="reasoning">${data.reasoning}</p>
+      `;
+
+      if (data.slots && Object.keys(data.slots).length > 0) {
+        html += `
+          <div class="section-title">Extracted Slots</div>
+          <div class="slots">${JSON.stringify(data.slots, null, 2)}</div>
+        `;
+      }
+
+      if (data.alternatives && data.alternatives.length > 0) {
+        html += `
+          <div class="section-title">Alternatives</div>
+          <div class="alternatives">
+            ${data.alternatives.map(a => `<span>${a.intent} (${(a.confidence * 100).toFixed(0)}%)</span>`).join('')}
+          </div>
+        `;
+      }
+
+      if (data.ensemble_votes) {
+        html += `
+          <div class="section-title">Model Votes</div>
+          <div class="slots">${JSON.stringify(data.ensemble_votes, null, 2)}</div>
+        `;
+      }
+
+      if (data.retrieval_candidates && data.retrieval_candidates.length > 0) {
+        html += `
+          <div class="section-title">Retrieval Candidates (top-k by similarity)</div>
+          <div class="alternatives">
+            ${data.retrieval_candidates.map(c => `<span>${c.intent} (${(c.similarity * 100).toFixed(0)}%)</span>`).join('')}
+          </div>
+        `;
+      }
+
+      document.getElementById('result').innerHTML = html;
+    }
+
+    // Allow Enter key to submit
+    document.getElementById('message').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.shiftKey) {
+        e.preventDefault();
+        classify();
+      }
+    });
+  </script>
+</body>
+</html>
